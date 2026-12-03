@@ -1,18 +1,5 @@
 # Masterton Worker
 
-Cloudflare-native automation foundation for `mastertonroofing/frontend`.
-
-## Included in this first stage
-
-- GitHub `push` webhook endpoint.
-- HMAC SHA-256 signature verification before JSON parsing.
-- Strict allow-list for `mastertonroofing/frontend` and `master`.
-- GitHub delivery ID deduplication in D1.
-- Queue-based asynchronous handoff.
-- Bot commit marker detection for future maintenance-loop prevention.
-- `GET /health` endpoint.
-
-The queue consumer currently records receipt only. It does not modify GitHub or deploy anything yet.
 
 ## Requirements
 
@@ -86,9 +73,4 @@ Choose `application/json`, use the exact same webhook secret, and select **Just 
 - `GET /health` - basic health check
 - `POST /webhooks/github` - signed GitHub webhook receiver
 
-## Security notes
 
-- Never commit `.dev.vars`, PATs, or other secrets.
-- The GitHub PAT is deliberately not included yet. It will be added when GitHub API operations are implemented.
-- The webhook secret and GitHub PAT are separate credentials.
-- This first stage does not perform maintenance commits or deployments.
