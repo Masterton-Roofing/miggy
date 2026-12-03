@@ -1,0 +1,21 @@
+name = "masterton-worker"
+main = "src/index.ts"
+compatibility_date = "2026-12-03"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "masterton-worker"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[queues.producers]]
+binding = "JOBS"
+queue = "masterton-worker-jobs"
+
+[[queues.consumers]]
+queue = "masterton-worker-jobs"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 5
+dead_letter_queue = "masterton-worker-jobs-dlq"
