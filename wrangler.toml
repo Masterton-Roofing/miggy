@@ -7,7 +7,6 @@ workers_dev = true
 binding = "DB"
 database_name = "masterton-worker"
 database_id = "REPLACE_WITH_D1_DATABASE_ID"
-migrations_dir = "migrations"
 
 [[queues.producers]]
 binding = "JOBS"
