@@ -87,7 +87,7 @@ Do not deploy until the remote D1 migrations and secrets have been configured.
 
 ## Checks
 
-The report includes HTML structure, document titles, image alt attributes, duplicate IDs, local image/script/stylesheet references, empty and unusually large files, and potentially unused assets. PHP syntax and spelling checks are reported as unavailable unless a reliable Worker-compatible implementation is added. No repository files are modified except `MIGGY-OUT.html` by publication.
+The report includes HTML structure, document titles, image alt attributes, duplicate IDs, local image/script/stylesheet references, empty and unusually large files, and potentially unused assets. Markup contents are fetched in batches to stay within the Worker subrequest limit; at most 300 markup files are inspected. PHP syntax and spelling checks are reported as unavailable unless a reliable Worker-compatible implementation is added. No repository files are modified except `MIGGY-OUT.html` by publication.
 
 ## Publishing
 

@@ -82,14 +82,34 @@ describe("repository inspection and reports", () => {
       { path: "index.html", mode: "100644", type: "blob", sha: "1".repeat(40), size: 200 },
       { path: "style.css", mode: "100644", type: "blob", sha: "2".repeat(40), size: 20 },
     ];
-    const result = await inspectRepository(files, async (sha) =>
-      sha === "1".repeat(40)
-        ? '<html><head></head><body><img src="./missing.png"><link rel="stylesheet" href="/style.css"></body></html>'
-        : "",
+    const result = await inspectRepository(files, async () =>
+      new Map([[
+        "index.html",
+        '<html><head></head><body><img src="./missing.png"><link rel="stylesheet" href="/style.css"></body></html>',
+      ]]),
     );
     expect(result.issues.some((issue) => issue.check === "Missing image")).toBe(true);
     expect(result.issues.some((issue) => issue.check === "Missing document title")).toBe(true);
     expect(result.issues.some((issue) => issue.check === "Missing image alt")).toBe(true);
+  });
+
+  it("retrieves markup in bounded batches", async () => {
+    const files: GitHubTreeEntry[] = Array.from({ length: 11 }, (_, index) => ({
+      path: `page-${index}.php`,
+      mode: "100644",
+      type: "blob",
+      sha: String(index).padStart(40, "0"),
+      size: 20,
+    }));
+    const batches: number[] = [];
+
+    const result = await inspectRepository(files, async (batch) => {
+      batches.push(batch.length);
+      return new Map(batch.map((file) => [file.path, "<?php echo 'ok';"]));
+    });
+
+    expect(batches).toEqual([10, 1]);
+    expect(result.inspectedFiles).toBe(11);
   });
 
   it("escapes report content and supports clean reports", () => {
@@ -127,6 +147,38 @@ describe("GitHub publishing", () => {
   const env = {
     GITHUB_TOKEN: "test-token",
   } as Env;
+
+  it("fetches multiple blobs with one GraphQL request", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: {
+        repository: {
+          blob0: { text: "<html></html>" },
+          blob1: { text: "<?php echo 'ok';" },
+        },
+      },
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new GitHubClient(env, "owner/project");
+    const commitSha = "a".repeat(40);
+
+    const contents = await client.getBlobBatch(commitSha, [
+      { path: "index.html", mode: "100644", type: "blob", sha: "b".repeat(40) },
+      { path: "pages/about.php", mode: "100644", type: "blob", sha: "c".repeat(40) },
+    ]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api.github.com/graphql");
+    const requestBody = JSON.parse(String(init.body));
+    expect(requestBody.variables).toEqual({
+      owner: "owner",
+      name: "project",
+      expression0: `${commitSha}:index.html`,
+      expression1: `${commitSha}:pages/about.php`,
+    });
+    expect(contents.get("index.html")).toBe("<html></html>");
+    expect(contents.get("pages/about.php")).toBe("<?php echo 'ok';");
+  });
 
   it("suppresses an identical report", async () => {
     const report = "<!doctype html><html></html>";

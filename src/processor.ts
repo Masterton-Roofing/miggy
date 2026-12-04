@@ -50,7 +50,7 @@ export async function processPushJob(
 
   const inspection = await inspectRepository(
     tree.tree,
-    (sha) => github.getBlob(sha),
+    (files) => github.getBlobBatch(job.commitSha, files),
   );
 
   issues.push(...inspection.issues);

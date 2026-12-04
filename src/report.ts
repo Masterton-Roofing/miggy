@@ -5,6 +5,7 @@ import type {
 } from "./types";
 
 const MAX_FILES_TO_INSPECT = 300;
+const FILES_PER_BLOB_REQUEST = 10;
 const MAX_FILE_SIZE = 1_000_000;
 const MAX_LARGE_FILE_SIZE = 5_000_000;
 
@@ -70,7 +71,7 @@ function addAssetReference(
 
 export async function inspectRepository(
   files: GitHubTreeEntry[],
-  getBlob: (sha: string) => Promise<string>,
+  getBlobBatch: (files: GitHubTreeEntry[]) => Promise<Map<string, string>>,
 ): Promise<{ issues: InspectionIssue[]; checkResults: CheckResult[]; inspectedFiles: number }> {
   const issues: InspectionIssue[] = [];
   const checkResults: CheckResult[] = [];
@@ -80,6 +81,8 @@ export async function inspectRepository(
   const candidates = markup.slice(0, MAX_FILES_TO_INSPECT);
   const referencedAssets = new Set<string>();
   let markupInspected = 0;
+  const contentByPath = new Map<string, string>();
+  const retrievalErrors = new Map<string, string>();
 
   if (blobs.length > 0) {
     for (const file of blobs) {
@@ -103,6 +106,25 @@ export async function inspectRepository(
     }
   }
 
+  const inspectable = candidates.filter((file) => (file.size ?? 0) <= MAX_FILE_SIZE);
+  for (let offset = 0; offset < inspectable.length; offset += FILES_PER_BLOB_REQUEST) {
+    const batch = inspectable.slice(offset, offset + FILES_PER_BLOB_REQUEST);
+    try {
+      const contents = await getBlobBatch(batch);
+      for (const file of batch) {
+        const content = contents.get(file.path);
+        if (content !== undefined) {
+          contentByPath.set(file.path, content);
+        } else {
+          retrievalErrors.set(file.path, "GitHub returned no text content for this file.");
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message.slice(0, 500) : "Unknown error";
+      for (const file of batch) retrievalErrors.set(file.path, message);
+    }
+  }
+
   for (const file of candidates) {
     if ((file.size ?? 0) > MAX_FILE_SIZE) {
       issues.push({
@@ -114,19 +136,17 @@ export async function inspectRepository(
       continue;
     }
 
-    let content: string;
-    try {
-      content = await getBlob(file.sha);
-      markupInspected++;
-    } catch (error) {
+    const content = contentByPath.get(file.path);
+    if (content === undefined) {
       issues.push({
         severity: "warning",
         check: "File inspection",
         file: file.path,
-        message: `Could not retrieve this file: ${error instanceof Error ? error.message.slice(0, 500) : "Unknown error"}`,
+        message: `Could not retrieve this file: ${retrievalErrors.get(file.path) ?? "Unknown error"}`,
       });
       continue;
     }
+    markupInspected++;
 
     if (/\.html?$/i.test(file.path)) {
       if (!/<(!doctype\s+html|html\b)/i.test(content)) {

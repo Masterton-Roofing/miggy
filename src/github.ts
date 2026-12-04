@@ -4,6 +4,7 @@ import type {
   GitHubBlob,
   GitHubCommit,
   GitHubTree,
+  GitHubTreeEntry,
 } from "./types";
 
 const API = "https://api.github.com";
@@ -28,6 +29,13 @@ export class GitReferenceConflictError extends Error {
     super("GitHub rejected the branch update because the branch changed");
     this.name = "GitReferenceConflictError";
   }
+}
+
+interface GitHubGraphQLBlobResponse {
+  data?: {
+    repository?: Record<string, { text: string | null } | null> | null;
+  };
+  errors?: Array<{ message: string }>;
 }
 
 export class GitHubClient {
@@ -133,6 +141,58 @@ export class GitHubClient {
     );
 
     return new TextDecoder().decode(bytes);
+  }
+
+  async getBlobBatch(
+    commitSha: string,
+    files: GitHubTreeEntry[],
+  ): Promise<Map<string, string>> {
+    if (!/^[a-f0-9]{40}$/i.test(commitSha)) {
+      throw new Error("Invalid commit SHA");
+    }
+    if (files.length === 0) return new Map();
+
+    const [owner, name] = this.repository.split("/");
+    if (!owner || !name) {
+      throw new Error("Invalid repository name");
+    }
+    const variables: Record<string, string> = { owner, name };
+    const definitions = ["$owner: String!", "$name: String!"];
+    const fields = files.map((file, index) => {
+      const variable = `expression${index}`;
+      definitions.push(`$${variable}: String!`);
+      variables[variable] = `${commitSha}:${file.path}`;
+      return `blob${index}: object(expression: $${variable}) { ... on Blob { text } }`;
+    });
+    const query =
+      `query(${definitions.join(", ")}) { ` +
+      `repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`;
+
+    const result = await this.request<GitHubGraphQLBlobResponse>(
+      "/graphql",
+      {
+        method: "POST",
+        body: JSON.stringify({ query, variables }),
+      },
+    );
+
+    if (result.errors?.length) {
+      throw new Error(
+        `GitHub GraphQL API: ${result.errors[0].message.slice(0, 500)}`,
+      );
+    }
+
+    const repository = result.data?.repository;
+    if (!repository) {
+      throw new Error("GitHub GraphQL API returned no repository data");
+    }
+
+    const contents = new Map<string, string>();
+    files.forEach((file, index) => {
+      const content = repository[`blob${index}`]?.text;
+      if (typeof content === "string") contents.set(file.path, content);
+    });
+    return contents;
   }
 
   async publishReport(
