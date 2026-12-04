@@ -1,24 +1,22 @@
 
 import type { Env, GitHubPushPayload, PushJob } from "./types";
 import { verifyGitHubSignature } from "./security";
-
-const ALLOWED_REPOSITORY = "Masterton-Roofing/frontend";
-const ALLOWED_BRANCH = "main";
-const ALLOWED_BRANCH_REF = `refs/heads/${ALLOWED_BRANCH}`;
+import { GitHubClient } from "./github";
+import { MiggyConfigError, parseMiggyConfig } from "./config";
 const MAX_BODY_BYTES = 1_000_000;
 
 function json(data: unknown, status = 200): Response {
   return Response.json(data, { status });
 }
 
-function isBotCommit(payload: GitHubPushPayload): boolean {
+export function isBotCommit(payload: GitHubPushPayload): boolean {
   const messages = [
     payload.head_commit?.message ?? "",
     ...(payload.commits ?? []).map((commit) => commit.message ?? ""),
   ];
 
   return messages.some((message) =>
-    message.includes("Automated-By: Masterton Worker"),
+    /^Automated-By:\s*Masterton Worker$/mi.test(message),
   );
 }
 
@@ -81,17 +79,6 @@ export async function handleGitHubWebhook(
   const ref = payload.ref;
   const commitSha = payload.after;
 
-  if (
-    repository !== ALLOWED_REPOSITORY ||
-    ref !== ALLOWED_BRANCH_REF
-  ) {
-    return json({
-      accepted: true,
-      ignored: true,
-      reason: "Repository or branch is not configured",
-    }, 202);
-  }
-
   if (!commitSha || !/^[a-f0-9]{40}$/i.test(commitSha)) {
     return json({ error: "Invalid commit SHA" }, 400);
   }
@@ -105,6 +92,53 @@ export async function handleGitHubWebhook(
     });
   }
 
+  if (!repository || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
+    return json({ error: "Invalid repository" }, 400);
+  }
+
+  let config;
+  try {
+    const github = new GitHubClient(env, repository);
+    const commit = await github.getCommit(commitSha);
+    const tree = await github.getTree(commit.commit.tree.sha);
+    const configEntry = tree.tree.find(
+      (entry) => entry.path === ".miggy/miggy.yml" && entry.type === "blob",
+    );
+    if (!configEntry) {
+      throw new MiggyConfigError(".miggy/miggy.yml was not found in the triggering commit");
+    }
+    const yaml = await github.getBlob(configEntry.sha);
+    config = parseMiggyConfig(yaml, repository);
+  } catch (error) {
+    console.error(JSON.stringify({
+      event: "webhook_rejected",
+      deliveryId,
+      repository,
+      inspectedCommit: commitSha,
+      error: error instanceof Error ? error.message.slice(0, 500) : "Configuration error",
+    }));
+    return json({
+      accepted: false,
+      error: "Invalid or unavailable Miggy configuration",
+    }, 400);
+  }
+
+  if (!config.enabled) {
+    return json({
+      accepted: true,
+      ignored: true,
+      reason: "Miggy inspection disabled by project configuration",
+    }, 202);
+  }
+
+  if (ref !== `refs/heads/${config.branch}`) {
+    return json({
+      accepted: true,
+      ignored: true,
+      reason: "Push did not target the configured branch",
+    }, 202);
+  }
+
   const sender = payload.sender?.login ?? "unknown";
   const botCommit = isBotCommit(payload);
 
@@ -113,18 +147,20 @@ export async function handleGitHubWebhook(
   const inserted = await env.DB.prepare(
     `INSERT OR IGNORE INTO jobs
       (id, delivery_id, event_type, repository, branch, commit_sha,
-       sender, is_bot_commit, status, payload_json)
-      VALUES (?, ?, 'push', ?, ?, ?, ?, ?, 'queued', ?)`,
+       sender, is_bot_commit, status, payload_json, language, project)
+      VALUES (?, ?, 'push', ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
   )
     .bind(
       id,
       deliveryId,
       repository,
-      ALLOWED_BRANCH,
+      config.branch,
       commitSha,
       sender,
       botCommit ? 1 : 0,
       rawBody,
+      config.language,
+      config.project,
     )
     .run();
 
@@ -163,10 +199,12 @@ export async function handleGitHubWebhook(
     id,
     deliveryId,
     repository,
-    branch: ALLOWED_BRANCH,
+    branch: config.branch,
     commitSha,
     sender,
     isBotCommit: botCommit,
+    language: config.language,
+    project: config.project,
     eventType: "push",
     payload,
   };

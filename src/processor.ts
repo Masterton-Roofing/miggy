@@ -2,11 +2,17 @@
 import type { Env, InspectionIssue, PushJob } from "./types";
 import { GitHubClient } from "./github";
 import { generateReport, inspectRepository } from "./report";
+import { GitHubApiError } from "./github";
 
 export async function processPushJob(
   job: PushJob,
   env: Env,
 ): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE jobs SET attempt_count = attempt_count + 1,
+     updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
+  ).bind(job.id).run();
+
   if (job.isBotCommit) {
     await env.DB.prepare(
       `UPDATE jobs SET status = 'ignored_bot_commit',
@@ -21,7 +27,7 @@ export async function processPushJob(
      updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
   ).bind(job.id).run();
 
-  const github = new GitHubClient(env);
+  const github = new GitHubClient(env, job.repository, job.branch);
 
   // Retrieve the exact commit that triggered this inspection.
   const commit = await github.getCommit(job.commitSha);
@@ -42,18 +48,25 @@ export async function processPushJob(
     (entry) => entry.type === "blob",
   ).length;
 
-  const findings = await inspectRepository(
+  const inspection = await inspectRepository(
     tree.tree,
     (sha) => github.getBlob(sha),
   );
 
-  issues.push(...findings);
+  issues.push(...inspection.issues);
 
   const report = generateReport(
-    job.commitSha,
-    job.sender,
-    fileCount,
-    issues,
+    {
+      commitSha: job.commitSha,
+      sender: job.sender,
+      author: commit.commit.author?.name ?? job.sender,
+      project: job.project,
+      language: job.language,
+      fileCount,
+      inspectedFiles: inspection.inspectedFiles,
+      issues,
+      checkResults: inspection.checkResults,
+    },
   );
 
   await env.DB.prepare(
@@ -61,21 +74,31 @@ export async function processPushJob(
      updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
   ).bind(job.id).run();
 
-  const reportCommit = await github.publishReport(
+  const publication = await github.publishReport(
     report,
     job.commitSha,
   );
 
   await env.DB.prepare(
     `UPDATE jobs SET status = 'completed',
+     report_commit_sha = ?,
+     findings_count = ?,
+     inspected_files_count = ?,
+     error_message = NULL,
      updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-  ).bind(job.id).run();
+  ).bind(
+    publication.commitSha,
+    issues.length,
+    inspection.inspectedFiles,
+    job.id,
+  ).run();
 
   console.log(JSON.stringify({
     event: "inspection_completed",
     jobId: job.id,
     inspectedCommit: job.commitSha,
-    reportCommit,
+    reportCommit: publication.commitSha,
+    duplicateReport: publication.duplicate,
     issueCount: issues.length,
   }));
 }

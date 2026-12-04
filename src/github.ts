@@ -7,53 +7,119 @@ import type {
 } from "./types";
 
 const API = "https://api.github.com";
-const REPOSITORY = "Masterton-Roofing/frontend";
-const BRANCH = "main";
+const MAX_ATTEMPTS = 4;
+
+export class GitHubApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "GitHubApiError";
+  }
+
+  get transient(): boolean {
+    return this.status === 429 || this.status >= 500;
+  }
+}
+
+export class GitReferenceConflictError extends Error {
+  constructor() {
+    super("GitHub rejected the branch update because the branch changed");
+    this.name = "GitReferenceConflictError";
+  }
+}
 
 export class GitHubClient {
-  constructor(private readonly env: Env) {}
+  constructor(
+    private readonly env: Env,
+    private readonly repository: string,
+    private readonly branch = "master",
+  ) {}
+
+  private encodeRepository(): string {
+    return this.repository.split("/").map(encodeURIComponent).join("/");
+  }
 
   private async request<T>(
     path: string,
     init: RequestInit = {},
   ): Promise<T> {
-    const response = await fetch(`${API}${path}`, {
-      ...init,
-      headers: {
-        Accept: "application/vnd.github+json",
-        Authorization: `Bearer ${this.env.GITHUB_TOKEN}`,
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "MiggyBot",
-        ...(init.body ? { "Content-Type": "application/json" } : {}),
-        ...init.headers,
-      },
-    });
+    let lastError: Error | undefined;
 
-    if (!response.ok) {
-      const detail = await response.text();
-      throw new Error(
-        `GitHub API ${response.status}: ${detail.slice(0, 1000)}`,
-      );
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      const response = await fetch(`${API}${path}`, {
+        ...init,
+        headers: {
+          Accept: "application/vnd.github+json",
+          Authorization: `Bearer ${this.env.GITHUB_TOKEN}`,
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": "MiggyBot",
+          ...(init.body ? { "Content-Type": "application/json" } : {}),
+          ...init.headers,
+        },
+      });
+
+      if (response.ok) {
+        if (response.status === 204) return undefined as T;
+        return response.json() as Promise<T>;
+      }
+
+      const status = response.status;
+      const errorMessage = status === 401
+        ? "Authentication failed"
+        : status === 403
+          ? "Request forbidden or API rate limit reached"
+          : status === 404
+            ? "Requested GitHub resource was not found"
+            : status === 409
+              ? "Reference conflict"
+              : "GitHub API request failed";
+      const error = new GitHubApiError(status, `GitHub API ${status}: ${errorMessage}`);
+
+      if (status === 409 || status === 422) {
+        throw status === 409
+          ? new GitReferenceConflictError()
+          : error;
+      }
+
+      lastError = error;
+      if (!error.transient || attempt === MAX_ATTEMPTS) throw error;
+
+      const retryAfter = Number(response.headers.get("retry-after") ?? "0");
+      const delay = Number.isFinite(retryAfter) && retryAfter > 0
+        ? Math.min(retryAfter * 1000, 30_000)
+        : Math.min(250 * 2 ** (attempt - 1), 5_000);
+      await new Promise((resolve) => setTimeout(resolve, delay));
     }
 
-    return response.json() as Promise<T>;
+    throw lastError ?? new GitHubApiError(0, "GitHub API request failed");
   }
 
   async getCommit(sha: string): Promise<GitHubCommit> {
+    if (!/^[a-f0-9]{40}$/i.test(sha)) {
+      throw new Error("Invalid commit SHA");
+    }
     return this.request(
-      `/repos/${REPOSITORY}/commits/${sha}`,
+      `/repos/${this.encodeRepository()}/commits/${sha}`,
     );
   }
 
   async getTree(sha: string): Promise<GitHubTree> {
+    if (!/^[a-f0-9]{40}$/i.test(sha)) {
+      throw new Error("Invalid tree SHA");
+    }
     return this.request(
-      `/repos/${REPOSITORY}/git/trees/${sha}?recursive=1`,
+      `/repos/${this.encodeRepository()}/git/trees/${sha}?recursive=1`,
     );
   }
 
   async getBlob(sha: string): Promise<string> {
+    if (!/^[a-f0-9]{40}$/i.test(sha)) {
+      throw new Error("Invalid blob SHA");
+    }
     const blob = await this.request<GitHubBlob>(
-      `/repos/${REPOSITORY}/git/blobs/${sha}`,
+      `/repos/${this.encodeRepository()}/git/blobs/${sha}`,
     );
 
     if (blob.encoding !== "base64") {
@@ -72,77 +138,101 @@ export class GitHubClient {
   async publishReport(
     report: string,
     inspectedSha: string,
-  ): Promise<string> {
-    // Always base the report commit on the latest main branch.
-    const latest = await this.request<{ object: { sha: string } }>(
-      `/repos/${REPOSITORY}/git/ref/heads/${BRANCH}`,
-    );
+  ): Promise<{ commitSha: string | null; duplicate: boolean }> {
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      // Always base the report commit on the latest master SHA.
+      const latest = await this.request<{ object: { sha: string } }>(
+        `/repos/${this.encodeRepository()}/git/ref/heads/${encodeURIComponent(this.branch)}`,
+      );
+      const latestSha = latest.object.sha;
+      const latestCommit = await this.getCommit(latestSha);
+      const latestTree = await this.getTree(latestCommit.commit.tree.sha);
+      const existingReport = latestTree.tree.find(
+        (entry) => entry.path === "MIGGY-OUT.html" && entry.type === "blob",
+      );
 
-    const latestSha = latest.object.sha;
-    const latestCommit = await this.getCommit(latestSha);
+      if (existingReport) {
+        const existingContent = await this.getBlob(existingReport.sha);
+        if (existingContent === report) {
+          return { commitSha: latestSha, duplicate: true };
+        }
+      }
 
-    const blob = await this.request<{ sha: string }>(
-      `/repos/${REPOSITORY}/git/blobs`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          content: report,
-          encoding: "utf-8",
-        }),
-      },
-    );
+      const blob = await this.request<{ sha: string }>(
+        `/repos/${this.encodeRepository()}/git/blobs`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            content: report,
+            encoding: "utf-8",
+          }),
+        },
+      );
 
-    const tree = await this.request<{ sha: string }>(
-      `/repos/${REPOSITORY}/git/trees`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          base_tree: latestCommit.commit.tree.sha,
-          tree: [
-            {
-              path: "MIGGY-OUT.html",
-              mode: "100644",
-              type: "blob",
-              sha: blob.sha,
-            },
-          ],
-        }),
-      },
-    );
+      const tree = await this.request<{ sha: string }>(
+        `/repos/${this.encodeRepository()}/git/trees`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            base_tree: latestCommit.commit.tree.sha,
+            tree: [
+              {
+                path: "MIGGY-OUT.html",
+                mode: "100644",
+                type: "blob",
+                sha: blob.sha,
+              },
+            ],
+          }),
+        },
+      );
 
-    const commit = await this.request<{ sha: string }>(
-      `/repos/${REPOSITORY}/git/commits`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          message:
-            `Update MIGGY-OUT.html for ${inspectedSha}\n\n` +
-            "Automated-By: Masterton Worker",
-          tree: tree.sha,
-          parents: [latestSha],
-        }),
-      },
-    );
+      const commit = await this.request<{ sha: string }>(
+        `/repos/${this.encodeRepository()}/git/commits`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            message:
+              `Update MIGGY-OUT.html for ${inspectedSha}\n\n` +
+              "Automated-By: Masterton Worker",
+            tree: tree.sha,
+            parents: [latestSha],
+          }),
+        },
+      );
 
-    // Non-force update. If main moved in the meantime,
-    // GitHub rejects the update instead of overwriting changes.
-    await this.request(
-      `/repos/${REPOSITORY}/git/refs/heads/${BRANCH}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify({
-          sha: commit.sha,
-          force: false,
-        }),
-      },
-    );
+      try {
+        await this.request(
+          `/repos/${this.encodeRepository()}/git/refs/heads/${encodeURIComponent(this.branch)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({
+              sha: commit.sha,
+              force: false,
+            }),
+          },
+        );
+        return { commitSha: commit.sha, duplicate: false };
+      } catch (error) {
+        if (
+          error instanceof GitReferenceConflictError ||
+          (error instanceof GitHubApiError && (error.status === 409 || error.status === 422))
+        ) {
+          if (attempt === 3) {
+            throw new GitReferenceConflictError();
+          }
+          continue;
+        }
+        throw error;
+      }
+    }
 
-    return commit.sha;
+    throw new GitReferenceConflictError();
   }
 
   async getBranch(): Promise<{ commit: { sha: string } }> {
     return this.request(
-      `/repos/${REPOSITORY}/branches/${BRANCH}`,
+      `/repos/${this.encodeRepository()}/branches/${encodeURIComponent(this.branch)}`,
     );
   }
 }

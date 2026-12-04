@@ -32,8 +32,17 @@ export interface PushJob {
   commitSha: string;
   sender: string;
   isBotCommit: boolean;
+  language: string;
+  project: string;
   eventType: "push";
   payload: GitHubPushPayload;
+}
+
+export interface MiggyProjectConfig {
+  project: string;
+  language: string;
+  branch: string;
+  enabled: boolean;
 }
 
 export interface GitHubCommit {
@@ -42,7 +51,16 @@ export interface GitHubCommit {
     tree: {
       sha: string;
     };
+    author?: {
+      name?: string;
+      email?: string;
+      date?: string;
+    } | null;
+    message?: string;
   };
+  author?: {
+    login?: string;
+  } | null;
 }
 
 export interface GitHubTreeEntry {
@@ -73,4 +91,10 @@ export interface InspectionIssue {
   line?: number;
   message: string;
   suggestion?: string;
+}
+
+export interface CheckResult {
+  name: string;
+  status: "passed" | "warning" | "failed" | "unavailable";
+  summary: string;
 }

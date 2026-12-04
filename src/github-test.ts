@@ -3,7 +3,7 @@ import { GitHubClient } from "./github";
 
 export async function testGitHub(env: Env): Promise<Response> {
   try {
-    const github = new GitHubClient(env);
+    const github = new GitHubClient(env, "mastertonroofing/frontend", "master");
     const branch = await github.getBranch();
 
     return Response.json({

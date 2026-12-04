@@ -1,0 +1,195 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { generateReport, inspectRepository, resolveLocalPath } from "./report";
+import { verifyGitHubSignature } from "./security";
+import { isBotCommit } from "./webhook";
+import type { GitHubTreeEntry } from "./types";
+import { GitHubApiError, GitHubClient, GitReferenceConflictError } from "./github";
+import type { Env } from "./types";
+import { parseMiggyConfig, MiggyConfigError } from "./config";
+
+describe(".miggy/miggy.yml configuration", () => {
+  it("parses project, language, branch and enabled state", () => {
+    expect(parseMiggyConfig(
+      "project: owner/project\nlanguage: PHP\nbranch: main\nenabled: true\n",
+      "owner/project",
+    )).toEqual({
+      project: "owner/project",
+      language: "PHP",
+      branch: "main",
+      enabled: true,
+    });
+  });
+
+  it("rejects configuration for another project", () => {
+    expect(() => parseMiggyConfig(
+      "project: owner/other\nlanguage: JavaScript\nbranch: main\n",
+      "owner/project",
+    )).toThrow(MiggyConfigError);
+  });
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+describe("local asset path resolution", () => {
+  it("resolves relative and absolute paths", () => {
+    expect(resolveLocalPath("pages/about.html", "../images/photo.jpg")).toBe("images/photo.jpg");
+    expect(resolveLocalPath("pages/about.html", "/images/photo.jpg")).toBe("images/photo.jpg");
+  });
+
+  it("ignores external, fragment and data URLs", () => {
+    expect(resolveLocalPath("index.html", "https://example.com/a.png")).toBeNull();
+    expect(resolveLocalPath("index.html", "data:image/png;base64,x")).toBeNull();
+    expect(resolveLocalPath("index.html", "#hero")).toBeNull();
+  });
+});
+
+describe("bot commit detection", () => {
+  it("detects the exact automation trailer", () => {
+    expect(isBotCommit({
+      head_commit: { message: "Update report\n\nAutomated-By: Masterton Worker" },
+    })).toBe(true);
+  });
+
+  it("does not detect ordinary text", () => {
+    expect(isBotCommit({ head_commit: { message: "Fix migration" } })).toBe(false);
+  });
+});
+
+describe("webhook signatures", () => {
+  it("accepts a valid signature", async () => {
+    const body = '{"zen":"ok"}';
+    const secret = "test-secret";
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body));
+    const hex = Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    await expect(verifyGitHubSignature(secret, body, `sha256=${hex}`)).resolves.toBe(true);
+  });
+
+  it("rejects an invalid signature", async () => {
+    await expect(verifyGitHubSignature("secret", "body", "sha256=0000")).resolves.toBe(false);
+  });
+});
+
+describe("repository inspection and reports", () => {
+  it("detects missing assets and HTML problems", async () => {
+    const files: GitHubTreeEntry[] = [
+      { path: "index.html", mode: "100644", type: "blob", sha: "1".repeat(40), size: 200 },
+      { path: "style.css", mode: "100644", type: "blob", sha: "2".repeat(40), size: 20 },
+    ];
+    const result = await inspectRepository(files, async (sha) =>
+      sha === "1".repeat(40)
+        ? '<html><head></head><body><img src="./missing.png"><link rel="stylesheet" href="/style.css"></body></html>'
+        : "",
+    );
+    expect(result.issues.some((issue) => issue.check === "Missing image")).toBe(true);
+    expect(result.issues.some((issue) => issue.check === "Missing document title")).toBe(true);
+    expect(result.issues.some((issue) => issue.check === "Missing image alt")).toBe(true);
+  });
+
+  it("escapes report content and supports clean reports", () => {
+    const report = generateReport({
+      commitSha: "a".repeat(40),
+      sender: '<script>alert("x")</script>',
+      author: "<b>Author</b>",
+      fileCount: 2,
+      inspectedFiles: 1,
+      issues: [],
+      checkResults: [{ name: "HTML", status: "passed", summary: "No issues" }],
+      timestamp: "2026-12-04T00:00:00.000Z",
+    });
+    expect(report).toContain("All implemented checks passed.");
+    expect(report).not.toContain("<script>alert");
+    expect(report).toContain("&lt;script&gt;");
+  });
+
+  it("reports issues when findings exist", () => {
+    const report = generateReport({
+      commitSha: "b".repeat(40),
+      sender: "sender",
+      author: "author",
+      fileCount: 1,
+      inspectedFiles: 1,
+      issues: [{ severity: "error", check: "Missing image", file: "index.html", message: "Missing photo.jpg" }],
+      checkResults: [{ name: "Local assets", status: "failed", summary: "Missing asset" }],
+    });
+    expect(report).toContain("Issues found");
+    expect(report).toContain("Missing photo.jpg");
+  });
+});
+
+describe("GitHub publishing", () => {
+  const env = {
+    GITHUB_TOKEN: "test-token",
+  } as Env;
+
+  it("suppresses an identical report", async () => {
+    const report = "<!doctype html><html></html>";
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ object: { sha: "1".repeat(40) } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        sha: "1".repeat(40),
+        commit: { tree: { sha: "2".repeat(40) } },
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        sha: "2".repeat(40),
+        truncated: false,
+        tree: [{ path: "MIGGY-OUT.html", mode: "100644", type: "blob", sha: "3".repeat(40) }],
+      }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        sha: "3".repeat(40),
+        size: report.length,
+        encoding: "base64",
+        content: btoa(report),
+      }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await new GitHubClient(env, "owner/project", "main").publishReport(report, "4".repeat(40));
+    expect(result).toEqual({ commitSha: "1".repeat(40), duplicate: true });
+  });
+
+  it("maps GitHub API errors to bounded errors", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      new Response("sensitive response body", { status: 403 }),
+    ));
+    await expect(new GitHubClient(env, "owner/project", "main").getBranch()).rejects.toBeInstanceOf(GitHubApiError);
+  });
+
+  it("retries a reference update conflict and then throws a bounded conflict", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async (input: string, init?: RequestInit) => {
+      if (input.includes("/git/ref/heads/main")) {
+        return new Response(JSON.stringify({ object: { sha: "1".repeat(40) } }), { status: 200 });
+      }
+      if (input.includes("/commits/")) {
+        return new Response(JSON.stringify({
+          sha: "1".repeat(40),
+          commit: { tree: { sha: "2".repeat(40) } },
+        }), { status: 200 });
+      }
+      if (input.includes("/git/trees/2")) {
+        return new Response(JSON.stringify({ sha: "2".repeat(40), truncated: false, tree: [] }), { status: 200 });
+      }
+      if (input.endsWith("/git/blobs") && init?.method === "POST") {
+        return new Response(JSON.stringify({ sha: "3".repeat(40) }), { status: 201 });
+      }
+      if (input.endsWith("/git/trees") && init?.method === "POST") {
+        return new Response(JSON.stringify({ sha: "5".repeat(40) }), { status: 201 });
+      }
+      if (input.endsWith("/git/commits") && init?.method === "POST") {
+        return new Response(JSON.stringify({ sha: "6".repeat(40) }), { status: 201 });
+      }
+      if (input.includes("/git/refs/heads/main") && init?.method === "PATCH") {
+        return new Response("{}", { status: 409 });
+      }
+      return new Response("{}", { status: 404 });
+    }));
+
+    await expect(new GitHubClient(env, "owner/project", "main").publishReport("<html></html>", "4".repeat(40)))
+      .rejects.toBeInstanceOf(GitReferenceConflictError);
+  });
+});

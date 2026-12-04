@@ -1,76 +1,94 @@
-# Miggy
+# Masterton Worker
 
+For a complete Cloudflare deployment runbook, see [docs/CLOUDFLARE_DEPLOYMENT.md](docs/CLOUDFLARE_DEPLOYMENT.md).
 
-## Requirements
+Cloudflare Worker that inspects pushes in multiple configured GitHub projects, generates a standalone `MIGGY-OUT.html`, and commits it to each project's configured main branch.
 
-- Node.js compatible with the installed Wrangler release
-- npm
-- Cloudflare account
-- Permission to configure a webhook on `Masterton-Roofing/frontend`
+## Project configuration
 
-## Setup
+Add `.miggy/miggy.yml` to every project:
 
-Install dependencies:
-
-```sh
-npm install
+```yaml
+project: owner/project
+language: PHP
+branch: main
+enabled: true
 ```
 
-Create queues:
+- `project`: exact `owner/repository` name.
+- `language`: primary language or technology.
+- `branch`: configured main branch; pushes to other branches are ignored.
+- `enabled`: set `false` to disable inspection.
 
-```sh
-npx wrangler queues create masterton-worker-jobs
-npx wrangler queues create masterton-worker-jobs-dlq
+The configuration is loaded from the exact triggering commit.
+
+## Local setup
+
+```powershell
+npm.cmd install
+npx.cmd wrangler queues create masterton-worker-jobs
+npx.cmd wrangler queues create masterton-worker-jobs-dlq
+npx.cmd wrangler d1 create masterton-worker
 ```
 
-Create the D1 database:
+Copy the returned D1 database ID into `wrangler.toml`, replacing `REPLACE_WITH_D1_DATABASE_ID`.
 
-```sh
-npx wrangler d1 create masterton-worker
+Apply migrations:
+
+```powershell
+npx.cmd wrangler d1 migrations apply masterton-worker --local
+npx.cmd wrangler d1 migrations apply masterton-worker --remote
 ```
 
-Copy the returned database ID into `wrangler.toml`, replacing `REPLACE_WITH_D1_DATABASE_ID`.
+Create `.dev.vars` from `.dev.vars.example` and set a long random webhook secret plus a fine-grained GitHub token. `.dev.vars` is ignored by Git.
 
-Apply the schema locally and remotely:
+Run checks and development server:
 
-```sh
-npx wrangler d1 migrations apply masterton-worker --local
-npx wrangler d1 migrations apply masterton-worker --remote
+```powershell
+npm.cmd run cf-typegen
+npm.cmd run typecheck
+npm.cmd test
+npm.cmd run dev
 ```
 
-For local development, copy `.dev.vars.example` to `.dev.vars` and set a long random webhook secret. `.dev.vars` is ignored by Git. For Cloudflare, set the same secret:
+## Cloudflare secrets
 
-```sh
-npx wrangler secret put GITHUB_WEBHOOK_SECRET
+```powershell
+npx.cmd wrangler secret put GITHUB_TOKEN
+npx.cmd wrangler secret put GITHUB_WEBHOOK_SECRET
 ```
 
-Generate Worker types, type-check and run locally:
-
-```sh
-npm run cf-typegen
-npm run typecheck
-npm run dev
-```
-
-Deploy:
-
-```sh
-npm run deploy
-```
+The fine-grained GitHub token must have **Contents: Read and write** and **Metadata: Read-only** permissions for every project listed in `.miggy/miggy.yml`. One token cannot grant access to repositories outside its selected scope.
 
 ## GitHub webhook
 
-In repository Settings → Webhooks, add:
+Configure the webhook on every project repository under Settings → Webhooks:
 
-```text
-https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/webhooks/github
+- Payload URL: `https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev/webhooks/github`
+- Content type: `application/json`
+- Secret: the exact value stored as `GITHUB_WEBHOOK_SECRET`
+- Events: **Just the push event**
+- Active: enabled
+
+## Deploy
+
+```powershell
+npm.cmd run deploy
 ```
 
-Choose `application/json`, use the exact same webhook secret, and select **Just the push event**.
+Do not deploy until the remote D1 migrations and secrets have been configured.
 
-## Endpoints
+## Verify
 
-- `GET /health` - basic health check
-- `POST /webhooks/github` - signed GitHub webhook receiver
+1. Push a human commit to the configured branch.
+2. Check the Worker logs for `inspection_completed` and `job completed`.
+3. Open `https://github.com/OWNER/PROJECT/blob/BRANCH/MIGGY-OUT.html`, using that project's configured branch.
+4. Confirm the report commit's message and that the report's inspected SHA is the triggering human commit.
 
+## Checks
 
+The report includes HTML structure, document titles, image alt attributes, duplicate IDs, local image/script/stylesheet references, empty and unusually large files, and potentially unused assets. PHP syntax and spelling checks are reported as unavailable unless a reliable Worker-compatible implementation is added. No repository files are modified except `MIGGY-OUT.html` by publication.
+
+## Publishing
+
+Publication reads the exact triggering commit for inspection, reads the latest configured branch SHA for publication, creates a Git tree containing only `MIGGY-OUT.html`, and updates that branch without force-pushing. A reference conflict is retried against the newest branch SHA; identical report content produces no commit.

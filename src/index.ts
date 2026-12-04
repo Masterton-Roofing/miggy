@@ -2,7 +2,7 @@
 import type { Env, PushJob } from "./types";
 import { handleGitHubWebhook } from "./webhook";
 import { processPushJob } from "./processor";
-import { testGitHub } from "./github-test";
+import { GitHubApiError } from "./github";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -17,10 +17,6 @@ export default {
 
     if (url.pathname === "/webhooks/github") {
       return handleGitHubWebhook(request, env);
-    }
-
-    if (url.pathname === "/test-github" && request.method === "GET") {
-      return testGitHub(env);
     }
 
     return Response.json({ error: "Not found" }, { status: 404 });
@@ -39,13 +35,26 @@ export default {
           error: error instanceof Error ? error.message : String(error),
         });
 
+        const transient = error instanceof GitHubApiError
+          ? error.transient
+          : error instanceof Error && /timeout|temporar|network|fetch/i.test(error.message);
+        const status = transient ? "queue_error" : "failed";
         await env.DB.prepare(
-          `UPDATE jobs SET status = 'failed',
+          `UPDATE jobs SET status = ?,
+           error_message = ?,
            updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-        ).bind(job.id).run();
+        ).bind(
+          status,
+          error instanceof Error ? error.message.slice(0, 2000) : "Processing failed",
+          job.id,
+        ).run();
 
         // Let Cloudflare Queues retry the job.
-        message.retry();
+        if (transient) {
+          message.retry();
+        } else {
+          message.ack();
+        }
       }
     }
   },
