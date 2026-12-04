@@ -52,6 +52,7 @@ Run checks and development server:
 npm.cmd run cf-typegen
 npm.cmd run typecheck
 npm.cmd test
+npm.cmd run test:grammars
 npm.cmd run dev
 ```
 
@@ -91,7 +92,7 @@ Do not deploy until the remote D1 migrations and secrets have been configured.
 
 ## Checks
 
-The report includes HTML structure, document titles, image alt attributes, duplicate IDs, local image/script/stylesheet references, empty and unusually large files, and potentially unused assets. Markup contents are fetched in batches to stay within the Worker subrequest limit; at most 300 markup files are inspected. PHP syntax and spelling checks are reported as unavailable unless a reliable Worker-compatible implementation is added. The report is published at `.miggy/MIGGY-OUT.html`; an existing root `MIGGY-OUT.html` is removed on the first successful publication.
+The report includes syntax checks for C, C++, CSS, Haxe, Java, PHP, Python, TypeScript, and TSX, plus HTML structure, document titles, image alt attributes, duplicate IDs, local image/script/stylesheet references, empty and unusually large files, and potentially unused assets. Syntax checks do not perform type checking or full language-specific linting. Supported source and markup contents are fetched in batches to stay within the Worker subrequest limit; at most 300 files are inspected. Spelling checks are reported as unavailable because no reliable Worker-compatible checker and project dictionary are configured. The report is published at `.miggy/MIGGY-OUT.html`; an existing root `MIGGY-OUT.html` is removed on the first successful publication.
 
 ## Publishing
 

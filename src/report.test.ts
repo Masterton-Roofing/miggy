@@ -7,6 +7,39 @@ import { GitHubApiError, GitHubClient, GitReferenceConflictError } from "./githu
 import type { Env } from "./types";
 import { parseMiggyConfig, MiggyConfigError } from "./config";
 
+vi.mock("./syntax", () => {
+  const names: Record<string, string> = {
+    c: "C",
+    cc: "C++",
+    cpp: "C++",
+    css: "CSS",
+    hx: "Haxe",
+    java: "Java",
+    php: "PHP",
+    py: "Python",
+    ts: "TypeScript",
+    tsx: "TypeScript",
+  };
+  const getSyntaxLanguage = (path: string) => {
+    const extension = path.split(".").pop()?.toLowerCase() ?? "";
+    const name = names[extension];
+    return name ? { id: extension, name } : null;
+  };
+
+  return {
+    getSyntaxLanguage,
+    inspectSyntax: async (path: string, source: string) => {
+      const language = getSyntaxLanguage(path);
+      return language
+        ? {
+            language: language.name,
+            error: source.includes("syntax-error") ? { line: 2, column: 4 } : null,
+          }
+        : null;
+    },
+  };
+});
+
 describe(".miggy/miggy.yml configuration", () => {
   it("parses project, language, branch and enabled state", () => {
     expect(parseMiggyConfig(
@@ -110,6 +143,32 @@ describe("repository inspection and reports", () => {
 
     expect(batches).toEqual([10, 1]);
     expect(result.inspectedFiles).toBe(11);
+  });
+
+  it("reports syntax errors and their locations for supported source files", async () => {
+    const file: GitHubTreeEntry = {
+      path: "src/main.py",
+      mode: "100644",
+      type: "blob",
+      sha: "3".repeat(40),
+      size: 30,
+    };
+    const result = await inspectRepository(
+      [file],
+      async () => new Map([[file.path, "def main():\n  syntax-error"]]),
+      "Python",
+    );
+
+    expect(result.issues).toContainEqual(expect.objectContaining({
+      check: "Python syntax",
+      file: "src/main.py",
+      line: 2,
+      message: "Syntax error detected at column 4.",
+    }));
+    expect(result.checkResults).toContainEqual(expect.objectContaining({
+      name: "Python syntax",
+      status: "failed",
+    }));
   });
 
   it("escapes report content and supports clean reports", () => {

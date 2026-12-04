@@ -51,6 +51,7 @@ export async function processPushJob(
   const inspection = await inspectRepository(
     tree.tree,
     (files) => github.getBlobBatch(job.commitSha, files),
+    job.language,
   );
 
   issues.push(...inspection.issues);

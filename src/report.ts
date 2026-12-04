@@ -3,11 +3,16 @@ import type {
   GitHubTreeEntry,
   InspectionIssue,
 } from "./types";
+import { getSyntaxLanguage, inspectSyntax } from "./syntax";
 
 const MAX_FILES_TO_INSPECT = 300;
 const FILES_PER_BLOB_REQUEST = 10;
 const MAX_FILE_SIZE = 1_000_000;
 const MAX_LARGE_FILE_SIZE = 5_000_000;
+
+function isMarkupPath(path: string): boolean {
+  return /\.(?:html?|php|phtml)$/i.test(path);
+}
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
@@ -72,17 +77,29 @@ function addAssetReference(
 export async function inspectRepository(
   files: GitHubTreeEntry[],
   getBlobBatch: (files: GitHubTreeEntry[]) => Promise<Map<string, string>>,
+  configuredLanguage?: string,
 ): Promise<{ issues: InspectionIssue[]; checkResults: CheckResult[]; inspectedFiles: number }> {
   const issues: InspectionIssue[] = [];
   const checkResults: CheckResult[] = [];
   const blobs = files.filter((file) => file.type === "blob");
   const filePaths = new Set(blobs.map((file) => file.path));
-  const markup = blobs.filter((file) => /\.(?:html?|php)$/i.test(file.path));
-  const candidates = markup.slice(0, MAX_FILES_TO_INSPECT);
+  const inspectableFiles = blobs.filter((file) =>
+    isMarkupPath(file.path) || getSyntaxLanguage(file.path, configuredLanguage) !== null
+  );
+  const candidates = inspectableFiles.slice(0, MAX_FILES_TO_INSPECT);
   const referencedAssets = new Set<string>();
-  let markupInspected = 0;
+  let inspectedFiles = 0;
   const contentByPath = new Map<string, string>();
   const retrievalErrors = new Map<string, string>();
+  const syntaxStats = new Map<string, { files: number; inspected: number; errors: number }>();
+
+  for (const file of candidates) {
+    const language = getSyntaxLanguage(file.path, configuredLanguage);
+    if (!language) continue;
+    const stats = syntaxStats.get(language.name) ?? { files: 0, inspected: 0, errors: 0 };
+    stats.files++;
+    syntaxStats.set(language.name, stats);
+  }
 
   if (blobs.length > 0) {
     for (const file of blobs) {
@@ -106,9 +123,9 @@ export async function inspectRepository(
     }
   }
 
-  const inspectable = candidates.filter((file) => (file.size ?? 0) <= MAX_FILE_SIZE);
-  for (let offset = 0; offset < inspectable.length; offset += FILES_PER_BLOB_REQUEST) {
-    const batch = inspectable.slice(offset, offset + FILES_PER_BLOB_REQUEST);
+  const filesWithinSizeLimit = candidates.filter((file) => (file.size ?? 0) <= MAX_FILE_SIZE);
+  for (let offset = 0; offset < filesWithinSizeLimit.length; offset += FILES_PER_BLOB_REQUEST) {
+    const batch = filesWithinSizeLimit.slice(offset, offset + FILES_PER_BLOB_REQUEST);
     try {
       const contents = await getBlobBatch(batch);
       for (const file of batch) {
@@ -146,7 +163,27 @@ export async function inspectRepository(
       });
       continue;
     }
-    markupInspected++;
+    inspectedFiles++;
+
+    const language = getSyntaxLanguage(file.path, configuredLanguage);
+    if (language) {
+      const result = await inspectSyntax(file.path, content, configuredLanguage);
+      if (!result) throw new Error(`No syntax grammar was selected for ${file.path}.`);
+      const stats = syntaxStats.get(result.language);
+      if (!stats) throw new Error(`No syntax statistics were initialized for ${file.path}.`);
+      stats.inspected++;
+      if (result.error) {
+        stats.errors++;
+        issues.push({
+          severity: "error",
+          check: `${result.language} syntax`,
+          file: file.path,
+          line: result.error.line,
+          message: `Syntax error detected at column ${result.error.column}.`,
+          suggestion: "Check the syntax near this location.",
+        });
+      }
+    }
 
     if (/\.html?$/i.test(file.path)) {
       if (!/<(!doctype\s+html|html\b)/i.test(content)) {
@@ -206,58 +243,74 @@ export async function inspectRepository(
       }
     }
 
-    const referencePattern =
-      /<img\b[^>]*?\bsrc\s*=\s*(["'])(.*?)\1|<source\b[^>]*?\bsrc\s*=\s*(["'])(.*?)\3|<script\b[^>]*?\bsrc\s*=\s*(["'])(.*?)\5|<link\b(?=[^>]*\brel\s*=\s*(["'])stylesheet\1)[^>]*?\bhref\s*=\s*(["'])(.*?)\7/gi;
+    if (isMarkupPath(file.path)) {
+      const referencePattern =
+        /<img\b[^>]*?\bsrc\s*=\s*(["'])(.*?)\1|<source\b[^>]*?\bsrc\s*=\s*(["'])(.*?)\3|<script\b[^>]*?\bsrc\s*=\s*(["'])(.*?)\5|<link\b(?=[^>]*\brel\s*=\s*(["'])stylesheet\1)[^>]*?\bhref\s*=\s*(["'])(.*?)\7/gi;
 
-    for (const match of content.matchAll(referencePattern)) {
-      const reference = match[2] ?? match[4] ?? match[6] ?? match[8];
-      if (!reference) continue;
-      const target = resolveLocalPath(file.path, reference);
-      if (!target) continue;
-      addAssetReference(referencedAssets, file.path, reference);
+      for (const match of content.matchAll(referencePattern)) {
+        const reference = match[2] ?? match[4] ?? match[6] ?? match[8];
+        if (!reference) continue;
+        const target = resolveLocalPath(file.path, reference);
+        if (!target) continue;
+        addAssetReference(referencedAssets, file.path, reference);
 
-      if (!filePaths.has(target)) {
-        const check = match[2] || match[4]
-          ? "Missing image"
-          : match[6]
-            ? "Missing JavaScript file"
-            : "Missing stylesheet";
-        issues.push({
-          severity: "error",
-          check,
-          file: file.path,
-          line: lineAt(content, match.index ?? 0),
-          message: `Referenced file "${reference}" does not exist in this commit.`,
-          suggestion: "Check the path, filename and letter casing.",
-        });
-      } else if (blobs.find((entry) => entry.path === target)?.type !== "blob") {
-        issues.push({
-          severity: "warning",
-          check: "Suspicious asset reference",
-          file: file.path,
-          line: lineAt(content, match.index ?? 0),
-          message: `"${reference}" resolves to a directory or non-file path.`,
-        });
+        if (!filePaths.has(target)) {
+          const check = match[2] || match[4]
+            ? "Missing image"
+            : match[6]
+              ? "Missing JavaScript file"
+              : "Missing stylesheet";
+          issues.push({
+            severity: "error",
+            check,
+            file: file.path,
+            line: lineAt(content, match.index ?? 0),
+            message: `Referenced file "${reference}" does not exist in this commit.`,
+            suggestion: "Check the path, filename and letter casing.",
+          });
+        } else if (blobs.find((entry) => entry.path === target)?.type !== "blob") {
+          issues.push({
+            severity: "warning",
+            check: "Suspicious asset reference",
+            file: file.path,
+            line: lineAt(content, match.index ?? 0),
+            message: `"${reference}" resolves to a directory or non-file path.`,
+          });
+        }
       }
     }
-
   }
 
-  if (markup.length > MAX_FILES_TO_INSPECT) {
+  if (inspectableFiles.length > MAX_FILES_TO_INSPECT) {
     issues.push({
       severity: "warning",
       check: "Repository scan",
-      message: `Only the first ${MAX_FILES_TO_INSPECT} markup files were inspected.`,
+      message: `Only the first ${MAX_FILES_TO_INSPECT} supported source and markup files were inspected.`,
       suggestion: "Split large repositories or increase the inspection limit.",
     });
   }
 
-  if (markup.some((file) => /\.php$/i.test(file.path))) {
+  if (syntaxStats.size === 0) {
     checkResults.push({
-      name: "PHP syntax",
+      name: "Language syntax",
       status: "unavailable",
-      summary: "PHP syntax checking was not run because no pure-TypeScript PHP parser is available in this Worker.",
+      summary: "No supported source files were found for syntax checking.",
     });
+  } else {
+    for (const [language, stats] of syntaxStats) {
+      const status = stats.errors > 0
+        ? "failed"
+        : stats.inspected === 0
+          ? "warning"
+          : stats.inspected < stats.files
+            ? "warning"
+            : "passed";
+      checkResults.push({
+        name: `${language} syntax`,
+        status,
+        summary: `${stats.inspected} of ${stats.files} ${language} files were syntax-checked; ${stats.errors} syntax errors were found.`,
+      });
+    }
   }
 
   const assetPaths = blobs.filter((file) => /\.(?:png|jpe?g|gif|svg|webp|avif|ico|css|js)$/i.test(file.path));
@@ -295,7 +348,7 @@ export async function inspectRepository(
     summary: "A reliable Worker-compatible spelling checker and project dictionary are not configured.",
   });
 
-  return { issues, checkResults, inspectedFiles: markupInspected };
+  return { issues, checkResults, inspectedFiles };
 }
 
 function renderIssue(issue: InspectionIssue): string {
