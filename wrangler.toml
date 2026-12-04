@@ -23,3 +23,14 @@ dead_letter_queue = "masterton-worker-jobs-dlq"
 type = "CompiledWasm"
 globs = ["**/*.wasm"]
 fallthrough = false
+
+[[rules]]
+type = "Text"
+globs = ["**/*.aff", "**/*.dic"]
+fallthrough = false
+
+# Add to your wrangler.toml file
+
+[observability.traces]
+enabled = true
+destinations = [ "grafana-traces" ]

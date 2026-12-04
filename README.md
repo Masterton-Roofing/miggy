@@ -92,7 +92,7 @@ Do not deploy until the remote D1 migrations and secrets have been configured.
 
 ## Checks
 
-The report includes syntax checks for C, C++, CSS, Haxe, Java, PHP, Python, TypeScript, and TSX, plus HTML structure, document titles, image alt attributes, duplicate IDs, local image/script/stylesheet references, empty and unusually large files, and potentially unused assets. Syntax checks do not perform type checking or full language-specific linting. Supported source and markup contents are fetched in batches to stay within the Worker subrequest limit; at most 300 files are inspected. Spelling checks are reported as unavailable because no reliable Worker-compatible checker and project dictionary are configured. The report is published at `.miggy/MIGGY-OUT.html`; an existing root `MIGGY-OUT.html` is removed on the first successful publication.
+The report includes syntax checks for C, C++, CSS, Haxe, Java, PHP, Python, TypeScript, and TSX, plus English spellchecking of Markdown/docs, visible HTML/PHP text and attributes, and comments, docstrings, and strings in supported source files. Code blocks, URLs, and common identifiers are skipped. The bundled dictionary is US English; add project-specific terms to `.miggy/spell-words.txt`, one word per line, with `#` comments on their own lines. Spellchecking is advisory and bounded to 20,000 words and 100 findings per commit. Syntax checks do not perform type checking or full language-specific linting. Supported source, markup, and documentation contents are fetched in batches to stay within the Worker subrequest limit; at most 300 files are inspected. The report is published at `.miggy/MIGGY-OUT.html`; an existing root `MIGGY-OUT.html` is removed on the first successful publication.
 
 ## Publishing
 

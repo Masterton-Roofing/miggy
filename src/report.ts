@@ -4,14 +4,28 @@ import type {
   InspectionIssue,
 } from "./types";
 import { getSyntaxLanguage, inspectSyntax } from "./syntax";
+import {
+  checkSpellingSegments,
+  extractMarkdownSegments,
+  extractMarkupSegments,
+  parseSpellWords,
+  type SpellingTextSegment,
+} from "./spelling";
 
 const MAX_FILES_TO_INSPECT = 300;
 const FILES_PER_BLOB_REQUEST = 10;
 const MAX_FILE_SIZE = 1_000_000;
 const MAX_LARGE_FILE_SIZE = 5_000_000;
+const SPELL_WORD_LIST_PATH = ".miggy/spell-words.txt";
+const MAX_SPELL_WORDS = 20_000;
+const MAX_SPELL_FINDINGS = 100;
 
 function isMarkupPath(path: string): boolean {
   return /\.(?:html?|php|phtml)$/i.test(path);
+}
+
+function isDocumentationPath(path: string): boolean {
+  return /\.(?:md|markdown|mdx|rst|txt|adoc)$/i.test(path);
 }
 
 function escapeHtml(value: string): string {
@@ -83,8 +97,14 @@ export async function inspectRepository(
   const checkResults: CheckResult[] = [];
   const blobs = files.filter((file) => file.type === "blob");
   const filePaths = new Set(blobs.map((file) => file.path));
+  const spellingWordFile = blobs.find((file) => file.path === SPELL_WORD_LIST_PATH);
   const inspectableFiles = blobs.filter((file) =>
-    isMarkupPath(file.path) || getSyntaxLanguage(file.path, configuredLanguage) !== null
+    file.path !== SPELL_WORD_LIST_PATH &&
+    (
+      isMarkupPath(file.path) ||
+      isDocumentationPath(file.path) ||
+      getSyntaxLanguage(file.path, configuredLanguage) !== null
+    )
   );
   const candidates = inspectableFiles.slice(0, MAX_FILES_TO_INSPECT);
   const referencedAssets = new Set<string>();
@@ -92,6 +112,13 @@ export async function inspectRepository(
   const contentByPath = new Map<string, string>();
   const retrievalErrors = new Map<string, string>();
   const syntaxStats = new Map<string, { files: number; inspected: number; errors: number }>();
+  const spellingStats = {
+    files: 0,
+    wordsChecked: 0,
+    findings: 0,
+    truncated: false,
+    configurationWarnings: 0,
+  };
 
   for (const file of candidates) {
     const language = getSyntaxLanguage(file.path, configuredLanguage);
@@ -123,9 +150,15 @@ export async function inspectRepository(
     }
   }
 
-  const filesWithinSizeLimit = candidates.filter((file) => (file.size ?? 0) <= MAX_FILE_SIZE);
-  for (let offset = 0; offset < filesWithinSizeLimit.length; offset += FILES_PER_BLOB_REQUEST) {
-    const batch = filesWithinSizeLimit.slice(offset, offset + FILES_PER_BLOB_REQUEST);
+  const filesToFetch = candidates.filter((file) => (file.size ?? 0) <= MAX_FILE_SIZE);
+  if (
+    spellingWordFile &&
+    (spellingWordFile.size ?? 0) <= MAX_FILE_SIZE
+  ) {
+    filesToFetch.push(spellingWordFile);
+  }
+  for (let offset = 0; offset < filesToFetch.length; offset += FILES_PER_BLOB_REQUEST) {
+    const batch = filesToFetch.slice(offset, offset + FILES_PER_BLOB_REQUEST);
     try {
       const contents = await getBlobBatch(batch);
       for (const file of batch) {
@@ -139,6 +172,44 @@ export async function inspectRepository(
     } catch (error) {
       const message = error instanceof Error ? error.message.slice(0, 500) : "Unknown error";
       for (const file of batch) retrievalErrors.set(file.path, message);
+    }
+  }
+
+  let ignoredWords = parseSpellWords().words;
+  if (spellingWordFile) {
+    if ((spellingWordFile.size ?? 0) > MAX_FILE_SIZE) {
+      spellingStats.configurationWarnings++;
+      issues.push({
+        severity: "warning",
+        check: "Spelling configuration",
+        file: SPELL_WORD_LIST_PATH,
+        message: "The ignore-word list exceeds the 1 MB inspection limit.",
+      });
+    } else {
+      const contents = contentByPath.get(SPELL_WORD_LIST_PATH);
+      if (contents === undefined) {
+        spellingStats.configurationWarnings++;
+        issues.push({
+          severity: "warning",
+          check: "Spelling configuration",
+          file: SPELL_WORD_LIST_PATH,
+          message: `Could not retrieve the ignore-word list: ${retrievalErrors.get(SPELL_WORD_LIST_PATH) ?? "Unknown error"}`,
+        });
+      } else {
+        const parsed = parseSpellWords(contents);
+        ignoredWords = parsed.words;
+        for (const line of parsed.invalidLines) {
+          spellingStats.configurationWarnings++;
+          issues.push({
+            severity: "warning",
+            check: "Spelling configuration",
+            file: SPELL_WORD_LIST_PATH,
+            line,
+            message: "Ignore-word entries must contain one word per line.",
+            suggestion: "Use letters with optional apostrophes; blank lines and lines starting with # are ignored.",
+          });
+        }
+      }
     }
   }
 
@@ -165,6 +236,14 @@ export async function inspectRepository(
     }
     inspectedFiles++;
 
+    const spellingSegments: SpellingTextSegment[] = [];
+    if (isDocumentationPath(file.path)) {
+      spellingSegments.push(...extractMarkdownSegments(content));
+    }
+    if (isMarkupPath(file.path)) {
+      spellingSegments.push(...extractMarkupSegments(content));
+    }
+
     const language = getSyntaxLanguage(file.path, configuredLanguage);
     if (language) {
       const result = await inspectSyntax(file.path, content, configuredLanguage);
@@ -181,6 +260,32 @@ export async function inspectRepository(
           line: result.error.line,
           message: `Syntax error detected at column ${result.error.column}.`,
           suggestion: "Check the syntax near this location.",
+        });
+      }
+      spellingSegments.push(...result.spellingSegments);
+    }
+
+    if (spellingSegments.length > 0) {
+      spellingStats.files++;
+      const result = checkSpellingSegments(
+        spellingSegments,
+        ignoredWords,
+        MAX_SPELL_WORDS - spellingStats.wordsChecked,
+        MAX_SPELL_FINDINGS - spellingStats.findings,
+      );
+      spellingStats.wordsChecked += result.wordsChecked;
+      spellingStats.findings += result.findings.length;
+      spellingStats.truncated ||= result.truncated;
+      for (const finding of result.findings) {
+        issues.push({
+          severity: "warning",
+          check: "Spelling",
+          file: file.path,
+          line: finding.line,
+          message: `Possible misspelling: "${finding.word}".`,
+          suggestion: finding.suggestions.length > 0
+            ? `Did you mean ${finding.suggestions.map((word) => `"${word}"`).join(", ")}?`
+            : "Review the spelling of this word.",
         });
       }
     }
@@ -285,7 +390,7 @@ export async function inspectRepository(
     issues.push({
       severity: "warning",
       check: "Repository scan",
-      message: `Only the first ${MAX_FILES_TO_INSPECT} supported source and markup files were inspected.`,
+      message: `Only the first ${MAX_FILES_TO_INSPECT} supported source, markup, and documentation files were inspected.`,
       suggestion: "Split large repositories or increase the inspection limit.",
     });
   }
@@ -344,8 +449,16 @@ export async function inspectRepository(
   });
   checkResults.push({
     name: "Spelling",
-    status: "unavailable",
-    summary: "A reliable Worker-compatible spelling checker and project dictionary are not configured.",
+    status: spellingStats.files === 0
+      ? "unavailable"
+      : spellingStats.findings > 0 ||
+          spellingStats.truncated ||
+          spellingStats.configurationWarnings > 0
+        ? "warning"
+        : "passed",
+    summary: spellingStats.files === 0
+      ? "No documentation, markup text, comments, docstrings, or source strings were found to check."
+      : `${spellingStats.wordsChecked} English words were checked across ${spellingStats.files} files; ${spellingStats.findings} possible misspellings were found${spellingStats.truncated ? " before the safety limit was reached" : ""}.`,
   });
 
   return { issues, checkResults, inspectedFiles };

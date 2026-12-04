@@ -34,8 +34,51 @@ vi.mock("./syntax", () => {
         ? {
             language: language.name,
             error: source.includes("syntax-error") ? { line: 2, column: 4 } : null,
+            spellingSegments: [],
           }
         : null;
+    },
+  };
+});
+
+vi.mock("./spelling", () => {
+  const parseSpellWords = (source = "") => {
+    const words = new Set<string>();
+    const invalidLines: number[] = [];
+    source.split(/\r?\n/).forEach((line, index) => {
+      const word = line.trim().toLowerCase();
+      if (!word || word.startsWith("#")) return;
+      if (!/^[a-z]+$/.test(word)) {
+        invalidLines.push(index + 1);
+        return;
+      }
+      words.add(word);
+    });
+    return { words, invalidLines };
+  };
+
+  return {
+    extractMarkdownSegments: (text: string) => [{ text, line: 1 }],
+    extractMarkupSegments: () => [],
+    parseSpellWords,
+    checkSpellingSegments: (segments: Array<{ text: string; line: number }>, ignoredWords: Set<string>) => {
+      const findings: Array<{ word: string; line: number; suggestions: string[] }> = [];
+      for (const segment of segments) {
+        for (const match of segment.text.matchAll(/\b(?:mispelled|wrng)\b/gi)) {
+          const word = match[0];
+          if (ignoredWords.has(word.toLowerCase())) continue;
+          findings.push({
+            word,
+            line: segment.line + segment.text.slice(0, match.index ?? 0).split("\n").length - 1,
+            suggestions: word.toLowerCase() === "wrng" ? ["wrong"] : ["misspelled"],
+          });
+        }
+      }
+      return {
+        wordsChecked: segments.reduce((count, segment) => count + (segment.text.match(/\b\w+\b/g)?.length ?? 0), 0),
+        findings,
+        truncated: false,
+      };
     },
   };
 });
@@ -168,6 +211,35 @@ describe("repository inspection and reports", () => {
     expect(result.checkResults).toContainEqual(expect.objectContaining({
       name: "Python syntax",
       status: "failed",
+    }));
+  });
+
+  it("checks Markdown prose and respects the repository ignore-word list", async () => {
+    const files: GitHubTreeEntry[] = [
+      { path: "README.md", mode: "100644", type: "blob", sha: "4".repeat(40), size: 40 },
+      { path: ".miggy/spell-words.txt", mode: "100644", type: "blob", sha: "5".repeat(40), size: 10 },
+    ];
+    let fetchedPaths: string[] = [];
+    const result = await inspectRepository(files, async (batch) => {
+      fetchedPaths = batch.map((file) => file.path);
+      return new Map([
+        ["README.md", "Mispelled wrng text"],
+        [".miggy/spell-words.txt", "mispelled"],
+      ]);
+    });
+
+    expect(fetchedPaths).toContain(".miggy/spell-words.txt");
+    expect(result.inspectedFiles).toBe(1);
+    expect(result.issues).toContainEqual(expect.objectContaining({
+      check: "Spelling",
+      file: "README.md",
+      message: 'Possible misspelling: "wrng".',
+      suggestion: 'Did you mean "wrong"?',
+    }));
+    expect(result.issues.some((issue) => issue.message.includes("mispelled"))).toBe(false);
+    expect(result.checkResults).toContainEqual(expect.objectContaining({
+      name: "Spelling",
+      status: "warning",
     }));
   });
 

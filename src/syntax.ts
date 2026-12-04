@@ -9,6 +9,7 @@ import phpGrammar from "../grammars/php/tree-sitter-php.wasm";
 import pythonGrammar from "../grammars/python/tree-sitter-python.wasm";
 import tsxGrammar from "../grammars/typescript/tree-sitter-tsx.wasm";
 import typescriptGrammar from "../grammars/typescript/tree-sitter-typescript.wasm";
+import type { SpellingTextSegment } from "./spelling";
 
 const grammars = {
   c: { name: "C", wasm: cGrammar },
@@ -121,11 +122,44 @@ function firstErrorLocation(root: Node): SyntaxErrorLocation | null {
   return null;
 }
 
+function extractSpellingSegments(root: Node): SpellingTextSegment[] {
+  const segments: SpellingTextSegment[] = [];
+  const pending = [root];
+
+  while (pending.length > 0) {
+    const node = pending.pop()!;
+    const type = node.type.toLowerCase();
+    if (type.includes("comment")) {
+      segments.push({ text: node.text, line: node.startPosition.row + 1 });
+      continue;
+    }
+
+    if (
+      node.childCount === 0 &&
+      (type.includes("string") || type === "jsx_text")
+    ) {
+      segments.push({ text: node.text, line: node.startPosition.row + 1 });
+      continue;
+    }
+
+    for (let index = node.childCount - 1; index >= 0; index--) {
+      const child = node.child(index);
+      if (child) pending.push(child);
+    }
+  }
+
+  return segments;
+}
+
 export async function inspectSyntax(
   path: string,
   source: string,
   configuredLanguage?: string,
-): Promise<{ language: string; error: SyntaxErrorLocation | null } | null> {
+): Promise<{
+  language: string;
+  error: SyntaxErrorLocation | null;
+  spellingSegments: SpellingTextSegment[];
+} | null> {
   const language = getSyntaxLanguage(path, configuredLanguage);
   if (!language) return null;
 
@@ -145,6 +179,7 @@ export async function inspectSyntax(
             column: root.startPosition.column + 1,
           }
         : null,
+      spellingSegments: extractSpellingSegments(root),
     };
   } finally {
     tree?.delete();
