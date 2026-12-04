@@ -7,7 +7,8 @@ import type {
 } from "./types";
 
 const API = "https://api.github.com";
-const REPOSITORY = "mastertonroofing/frontend";
+const REPOSITORY = "Masterton-Roofing/frontend";
+const BRANCH = "main";
 
 export class GitHubClient {
   constructor(private readonly env: Env) {}
@@ -72,9 +73,9 @@ export class GitHubClient {
     report: string,
     inspectedSha: string,
   ): Promise<string> {
-    // Always base the report commit on the latest master.
+    // Always base the report commit on the latest main branch.
     const latest = await this.request<{ object: { sha: string } }>(
-      `/repos/${REPOSITORY}/git/ref/heads/master`,
+      `/repos/${REPOSITORY}/git/ref/heads/${BRANCH}`,
     );
 
     const latestSha = latest.object.sha;
@@ -123,10 +124,10 @@ export class GitHubClient {
       },
     );
 
-    // Non-force update. If master moved in the meantime,
+    // Non-force update. If main moved in the meantime,
     // GitHub rejects the update instead of overwriting changes.
     await this.request(
-      `/repos/${REPOSITORY}/git/refs/heads/master`,
+      `/repos/${REPOSITORY}/git/refs/heads/${BRANCH}`,
       {
         method: "PATCH",
         body: JSON.stringify({
@@ -137,5 +138,11 @@ export class GitHubClient {
     );
 
     return commit.sha;
+  }
+
+  async getBranch(): Promise<{ commit: { sha: string } }> {
+    return this.request(
+      `/repos/${REPOSITORY}/branches/${BRANCH}`,
+    );
   }
 }

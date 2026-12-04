@@ -6,7 +6,7 @@
 - Node.js compatible with the installed Wrangler release
 - npm
 - Cloudflare account
-- Permission to configure a webhook on `mastertonroofing/frontend`
+- Permission to configure a webhook on `Masterton-Roofing/frontend`
 
 ## Setup
 

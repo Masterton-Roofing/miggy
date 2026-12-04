@@ -2,8 +2,9 @@
 import type { Env, GitHubPushPayload, PushJob } from "./types";
 import { verifyGitHubSignature } from "./security";
 
-const ALLOWED_REPOSITORY = "mastertonroofing/frontend";
-const ALLOWED_BRANCH_REF = "refs/heads/master";
+const ALLOWED_REPOSITORY = "Masterton-Roofing/frontend";
+const ALLOWED_BRANCH = "main";
+const ALLOWED_BRANCH_REF = `refs/heads/${ALLOWED_BRANCH}`;
 const MAX_BODY_BYTES = 1_000_000;
 
 function json(data: unknown, status = 200): Response {
@@ -95,7 +96,7 @@ export async function handleGitHubWebhook(
     return json({ error: "Invalid commit SHA" }, 400);
   }
 
-  // a zero sha means the master branch was deleted
+  // A zero sha means the main branch was deleted.
   if (/^0{40}$/i.test(commitSha)) {
     return json({
       accepted: true,
@@ -113,12 +114,13 @@ export async function handleGitHubWebhook(
     `INSERT OR IGNORE INTO jobs
       (id, delivery_id, event_type, repository, branch, commit_sha,
        sender, is_bot_commit, status, payload_json)
-     VALUES (?, ?, 'push', ?, 'master', ?, ?, ?, 'queued', ?)`,
+      VALUES (?, ?, 'push', ?, ?, ?, ?, ?, 'queued', ?)`,
   )
     .bind(
       id,
       deliveryId,
       repository,
+      ALLOWED_BRANCH,
       commitSha,
       sender,
       botCommit ? 1 : 0,
@@ -161,7 +163,7 @@ export async function handleGitHubWebhook(
     id,
     deliveryId,
     repository,
-    branch: "master",
+    branch: ALLOWED_BRANCH,
     commitSha,
     sender,
     isBotCommit: botCommit,
