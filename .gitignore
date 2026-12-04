@@ -1,2 +1,12 @@
-﻿node_modules/
-.wrangler/cache/wrangler-account.json
+node_modules/
+.wrangler/
+.dev.vars
+.env
+.env.*
+!.env.example
+dist/
+worker-configuration.d.ts
+*.pem
+*.key
+*.pfx
+*.p12

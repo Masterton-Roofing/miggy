@@ -38,7 +38,7 @@ npx wrangler d1 migrations apply masterton-worker --local
 npx wrangler d1 migrations apply masterton-worker --remote
 ```
 
-For local development, copy `.dev.vars.example` to `.dev.vars` and set a long random webhook secret. For Cloudflare, set the same secret:
+For local development, copy `.dev.vars.example` to `.dev.vars` and set a long random webhook secret. `.dev.vars` is ignored by Git. For Cloudflare, set the same secret:
 
 ```sh
 npx wrangler secret put GITHUB_WEBHOOK_SECRET
