@@ -2,7 +2,7 @@
 
 For a complete Cloudflare deployment runbook, see [docs/CLOUDFLARE_DEPLOYMENT.md](docs/CLOUDFLARE_DEPLOYMENT.md).
 
-Cloudflare Worker that inspects pushes in multiple configured GitHub projects, generates a standalone `MIGGY-OUT.html`, and commits it to each project's configured main branch.
+Cloudflare Worker that inspects pushes in multiple configured GitHub projects, generates a standalone `.miggy/MIGGY-OUT.html`, and commits it to each project's configured main branch.
 
 ## Project configuration
 
@@ -82,13 +82,13 @@ Do not deploy until the remote D1 migrations and secrets have been configured.
 
 1. Push a human commit to the configured branch.
 2. Check the Worker logs for `inspection_completed` and `job completed`.
-3. Open `https://github.com/OWNER/PROJECT/blob/BRANCH/MIGGY-OUT.html`, using that project's configured branch.
+3. Open `https://github.com/OWNER/PROJECT/blob/BRANCH/.miggy/MIGGY-OUT.html`, using that project's configured branch.
 4. Confirm the report commit's message and that the report's inspected SHA is the triggering human commit.
 
 ## Checks
 
-The report includes HTML structure, document titles, image alt attributes, duplicate IDs, local image/script/stylesheet references, empty and unusually large files, and potentially unused assets. Markup contents are fetched in batches to stay within the Worker subrequest limit; at most 300 markup files are inspected. PHP syntax and spelling checks are reported as unavailable unless a reliable Worker-compatible implementation is added. No repository files are modified except `MIGGY-OUT.html` by publication.
+The report includes HTML structure, document titles, image alt attributes, duplicate IDs, local image/script/stylesheet references, empty and unusually large files, and potentially unused assets. Markup contents are fetched in batches to stay within the Worker subrequest limit; at most 300 markup files are inspected. PHP syntax and spelling checks are reported as unavailable unless a reliable Worker-compatible implementation is added. The report is published at `.miggy/MIGGY-OUT.html`; an existing root `MIGGY-OUT.html` is removed on the first successful publication.
 
 ## Publishing
 
-Publication reads the exact triggering commit for inspection, reads the latest configured branch SHA for publication, creates a Git tree containing only `MIGGY-OUT.html`, and updates that branch without force-pushing. A reference conflict is retried against the newest branch SHA; identical report content produces no commit.
+Publication reads the exact triggering commit for inspection, reads the latest configured branch SHA for publication, updates `.miggy/MIGGY-OUT.html`, and updates that branch without force-pushing. A legacy root `MIGGY-OUT.html` is removed as part of the first successful publication. A reference conflict is retried against the newest branch SHA; identical report content produces no commit.

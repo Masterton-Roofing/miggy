@@ -300,15 +300,12 @@ export async function inspectRepository(
 
 function renderIssue(issue: InspectionIssue): string {
   return `
-    <article class="issue ${escapeHtml(issue.severity)}">
-      <div class="issue-heading">
-        <span class="severity">${escapeHtml(issue.severity.toUpperCase())}</span>
-        <strong>${escapeHtml(issue.check)}</strong>
-      </div>
-      ${issue.file ? `<p class="file">${escapeHtml(issue.file)}${issue.line ? `:${issue.line}` : ""}</p>` : ""}
+    <li>
+      <strong>${escapeHtml(issue.severity.toUpperCase())}: ${escapeHtml(issue.check)}</strong>
+      ${issue.file ? `<p>${escapeHtml(issue.file)}${issue.line ? `:${issue.line}` : ""}</p>` : ""}
       <p>${escapeHtml(issue.message)}</p>
-      ${issue.suggestion ? `<p class="suggestion"><strong>Suggested fix:</strong> ${escapeHtml(issue.suggestion)}</p>` : ""}
-    </article>`;
+      ${issue.suggestion ? `<p><strong>Suggested fix:</strong> ${escapeHtml(issue.suggestion)}</p>` : ""}
+    </li>`;
 }
 
 export function generateReport(options: {
@@ -335,58 +332,44 @@ export function generateReport(options: {
       : "Passed";
 
   const issueContent = issues.length
-    ? issues.map(renderIssue).join("\n")
-    : `<div class="empty"><strong>All implemented checks passed.</strong><br>No issues were found.</div>`;
+    ? `<ul>${issues.map(renderIssue).join("\n")}</ul>`
+    : `<p><strong>All implemented checks passed.</strong> No issues were found.</p>`;
   const checks = checkResults.map((check) => `
-    <article class="check ${escapeHtml(check.status)}">
-      <div><strong>${escapeHtml(check.name)}</strong></div>
-      <span class="check-status">${escapeHtml(check.status.toUpperCase())}</span>
+    <li>
+      <strong>${escapeHtml(check.name)} (${escapeHtml(check.status.toUpperCase())})</strong>
       <p>${escapeHtml(check.summary)}</p>
-    </article>`).join("\n");
+    </li>`).join("\n");
 
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Masterton Worker - Inspection Report</title>
-<style>
-:root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif;background:#0e1621;color:#edf3fa}
-*{box-sizing:border-box}body{margin:0;padding:32px 16px}main{max-width:1000px;margin:auto}
-header,.panel{background:#172434;border:1px solid #304258;border-radius:12px;padding:24px;margin-bottom:18px}
-h1{margin:0 0 8px;font-size:28px}h2{font-size:19px;margin:0 0 16px}.muted,.meta{color:#b7c4d4}
-.meta{overflow-wrap:anywhere;font-size:13px}.status{font-size:22px;font-weight:800;margin-top:18px;color:#67d4a1}
-.status:where(.issues){color:#ff858b}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:20px}
-.stat{background:#101a27;padding:16px;border-radius:9px}.stat strong{display:block;font-size:26px}
-.issue,.check{background:#101a27;border:1px solid #304258;border-left:4px solid #718096;padding:16px;border-radius:8px;margin:12px 0}
-.issue.error{border-left-color:#ff858b}.issue.warning,.check.warning{border-left-color:#e6b85c}.issue.info{border-left-color:#67b7ef}
-.check.passed{border-left-color:#67d4a1}.check.failed{border-left-color:#ff858b}.check.unavailable{border-left-color:#9da9ba}
-.issue-heading{display:flex;gap:12px;align-items:center}.severity,.check-status{font-size:11px;font-weight:800;letter-spacing:.08em}
-.file{color:#9fc8ff;font-family:monospace;overflow-wrap:anywhere}.suggestion{color:#d1dae6}.empty{padding:24px;text-align:center;color:#b7c4d4}
-footer{color:#98a8bb;font-size:12px;padding:12px}@media(max-width:650px){.stats{grid-template-columns:repeat(2,1fr)}body{padding:16px 8px}}
-</style>
+<title>MiggyBot Inspection Report</title>
 </head>
-<body><main>
-<header>
-<h1>Masterton Worker</h1>
-<p class="muted">Automated repository inspection report</p>
-<div class="status">${escapeHtml(status)}</div>
-<p class="meta">This report describes inspected commit <code>${escapeHtml(commitSha)}</code>. It may differ from the latest master commit.</p>
-<p class="meta">Commit author or push sender: ${escapeHtml(author || sender)}</p>
-<p class="meta">Push sender: ${escapeHtml(sender)}</p>
-${project ? `<p class="meta">Project: ${escapeHtml(project)}</p>` : ""}
-${language ? `<p class="meta">Configured language: ${escapeHtml(language)}</p>` : ""}
-<p class="meta">Generated in UTC: ${escapeHtml(timestamp)}</p>
-<div class="stats">
-<div class="stat"><strong>${fileCount}</strong>Files discovered</div>
-<div class="stat"><strong>${inspectedFiles}</strong>Files inspected</div>
-<div class="stat"><strong>${errors}</strong>Errors</div>
-<div class="stat"><strong>${warnings}</strong>Warnings</div>
-</div>
-<p class="meta">${infos} informational findings</p>
-</header>
-<section class="panel"><h2>Check results</h2>${checks}</section>
-<section class="panel"><h2>Every issue</h2>${issueContent}</section>
-<footer>Generated automatically by MiggyBot. MiggyBot developed @ Masterton Roofing.</footer>
-</main></body></html>`;
+<body>
+<h1>MiggyBot Inspection Report</h1>
+<p><strong>Status:</strong> ${escapeHtml(status)}</p>
+<h2>Commit</h2>
+<p>Inspected commit: <code>${escapeHtml(commitSha)}</code></p>
+<p>Commit author or push sender: ${escapeHtml(author || sender)}</p>
+<p>Push sender: ${escapeHtml(sender)}</p>
+${project ? `<p>Project: ${escapeHtml(project)}</p>` : ""}
+${language ? `<p>Configured language: ${escapeHtml(language)}</p>` : ""}
+<p>Generated in UTC: ${escapeHtml(timestamp)}</p>
+<h2>Summary</h2>
+<ul>
+<li>Files discovered: ${fileCount}</li>
+<li>Files inspected: ${inspectedFiles}</li>
+<li>Errors: ${errors}</li>
+<li>Warnings: ${warnings}</li>
+<li>Informational findings: ${infos}</li>
+</ul>
+<h2>Check results</h2>
+<ul>${checks}</ul>
+<h2>Findings</h2>
+${issueContent}
+<p>Generated automatically by MiggyBot. MiggyBot developed @ Masterton Roofing.</p>
+</body>
+</html>`;
 }

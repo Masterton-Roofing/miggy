@@ -206,14 +206,14 @@ The expected response is JSON containing:
    npx.cmd wrangler tail masterton-worker
    ```
 
-5. Confirm the report was committed as `MIGGY-OUT.html`.
+5. Confirm the report was committed as `.miggy/MIGGY-OUT.html`.
 6. Open:
 
    ```text
-   https://github.com/OWNER/PROJECT/blob/BRANCH/MIGGY-OUT.html
+   https://github.com/OWNER/PROJECT/blob/BRANCH/.miggy/MIGGY-OUT.html
    ```
 
-The report should identify the inspected triggering commit. That commit may differ from the latest branch commit.
+The report should identify the inspected triggering commit. That commit may differ from the latest branch commit. The first successful publication removes a legacy root `MIGGY-OUT.html`, if one exists.
 
 Bot commits contain:
 

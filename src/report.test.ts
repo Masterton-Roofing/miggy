@@ -124,6 +124,8 @@ describe("repository inspection and reports", () => {
       timestamp: "2026-12-04T00:00:00.000Z",
     });
     expect(report).toContain("All implemented checks passed.");
+    expect(report).not.toContain("<style>");
+    expect(report).toContain("<ul>");
     expect(report).not.toContain("<script>alert");
     expect(report).toContain("&lt;script&gt;");
   });
@@ -180,6 +182,65 @@ describe("GitHub publishing", () => {
     expect(contents.get("pages/about.php")).toBe("<?php echo 'ok';");
   });
 
+  it("moves a legacy root report into .miggy", async () => {
+    let updatedTree: { tree: Array<Record<string, unknown>> } | undefined;
+    const fetchMock = vi.fn().mockImplementation(async (input: string, init?: RequestInit) => {
+      if (input.endsWith("/git/ref/heads/main")) {
+        return new Response(JSON.stringify({ object: { sha: "1".repeat(40) } }), { status: 200 });
+      }
+      if (input.includes("/commits/")) {
+        return new Response(JSON.stringify({
+          sha: "1".repeat(40),
+          commit: { tree: { sha: "2".repeat(40) } },
+        }), { status: 200 });
+      }
+      if (input.endsWith(`/git/trees/${"2".repeat(40)}?recursive=1`)) {
+        return new Response(JSON.stringify({
+          sha: "2".repeat(40),
+          truncated: false,
+          tree: [{
+            path: "MIGGY-OUT.html",
+            mode: "100644",
+            type: "blob",
+            sha: "3".repeat(40),
+          }],
+        }), { status: 200 });
+      }
+      if (input.endsWith("/git/blobs") && init?.method === "POST") {
+        return new Response(JSON.stringify({ sha: "4".repeat(40) }), { status: 201 });
+      }
+      if (input.endsWith("/git/trees") && init?.method === "POST") {
+        updatedTree = JSON.parse(String(init.body));
+        return new Response(JSON.stringify({ sha: "5".repeat(40) }), { status: 201 });
+      }
+      if (input.endsWith("/git/commits") && init?.method === "POST") {
+        return new Response(JSON.stringify({ sha: "6".repeat(40) }), { status: 201 });
+      }
+      if (input.endsWith("/git/refs/heads/main") && init?.method === "PATCH") {
+        return new Response("{}", { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await new GitHubClient(env, "owner/project", "main")
+      .publishReport("<!doctype html><html></html>", "7".repeat(40));
+
+    expect(result).toEqual({ commitSha: "6".repeat(40), duplicate: false });
+    expect(updatedTree?.tree).toContainEqual({
+      path: ".miggy/MIGGY-OUT.html",
+      mode: "100644",
+      type: "blob",
+      sha: "4".repeat(40),
+    });
+    expect(updatedTree?.tree).toContainEqual({
+      path: "MIGGY-OUT.html",
+      mode: "100644",
+      type: "blob",
+      sha: null,
+    });
+  });
+
   it("suppresses an identical report", async () => {
     const report = "<!doctype html><html></html>";
     const fetchMock = vi.fn()
@@ -191,7 +252,7 @@ describe("GitHub publishing", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({
         sha: "2".repeat(40),
         truncated: false,
-        tree: [{ path: "MIGGY-OUT.html", mode: "100644", type: "blob", sha: "3".repeat(40) }],
+        tree: [{ path: ".miggy/MIGGY-OUT.html", mode: "100644", type: "blob", sha: "3".repeat(40) }],
       }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({
         sha: "3".repeat(40),

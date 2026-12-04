@@ -8,6 +8,8 @@ import type {
 } from "./types";
 
 const API = "https://api.github.com";
+const REPORT_PATH = ".miggy/MIGGY-OUT.html";
+const LEGACY_REPORT_PATH = "MIGGY-OUT.html";
 const MAX_ATTEMPTS = 4;
 
 export class GitHubApiError extends Error {
@@ -208,12 +210,15 @@ export class GitHubClient {
       const latestCommit = await this.getCommit(latestSha);
       const latestTree = await this.getTree(latestCommit.commit.tree.sha);
       const existingReport = latestTree.tree.find(
-        (entry) => entry.path === "MIGGY-OUT.html" && entry.type === "blob",
+        (entry) => entry.path === REPORT_PATH && entry.type === "blob",
+      );
+      const legacyReport = latestTree.tree.find(
+        (entry) => entry.path === LEGACY_REPORT_PATH && entry.type === "blob",
       );
 
       if (existingReport) {
         const existingContent = await this.getBlob(existingReport.sha);
-        if (existingContent === report) {
+        if (existingContent === report && !legacyReport) {
           return { commitSha: latestSha, duplicate: true };
         }
       }
@@ -229,20 +234,33 @@ export class GitHubClient {
         },
       );
 
+      const treeEntries: Array<{
+        path: string;
+        mode: string;
+        type: "blob";
+        sha: string | null;
+      }> = [{
+        path: REPORT_PATH,
+        mode: "100644",
+        type: "blob",
+        sha: blob.sha,
+      }];
+      if (legacyReport) {
+        treeEntries.push({
+          path: LEGACY_REPORT_PATH,
+          mode: "100644",
+          type: "blob",
+          sha: null,
+        });
+      }
+
       const tree = await this.request<{ sha: string }>(
         `/repos/${this.encodeRepository()}/git/trees`,
         {
           method: "POST",
           body: JSON.stringify({
             base_tree: latestCommit.commit.tree.sha,
-            tree: [
-              {
-                path: "MIGGY-OUT.html",
-                mode: "100644",
-                type: "blob",
-                sha: blob.sha,
-              },
-            ],
+            tree: treeEntries,
           }),
         },
       );
@@ -253,7 +271,7 @@ export class GitHubClient {
           method: "POST",
           body: JSON.stringify({
             message:
-              `Update MIGGY-OUT.html for ${inspectedSha}\n\n` +
+              `Update ${REPORT_PATH} for ${inspectedSha}\n\n` +
               "Automated-By: Masterton Worker",
             tree: tree.sha,
             parents: [latestSha],
