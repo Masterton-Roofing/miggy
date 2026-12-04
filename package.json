@@ -5,15 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "build:haxe-grammar": "cd grammars/haxe && tree-sitter generate && tree-sitter build --wasm",
-    "deploy": "npm run build:haxe-grammar && wrangler deploy",
+    "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "cf-typegen": "wrangler types",
     "test": "vitest run"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261202.1",
-    "tree-sitter-cli": "^0.27.2",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2",
     "wrangler": "^4.50.0"
