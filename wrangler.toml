@@ -6,7 +6,7 @@ workers_dev = true
 [[d1_databases]]
 binding = "DB"
 database_name = "masterton-worker"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "273be488-bfeb-4a62-9be1-546fa8bf2e16"
 
 [[queues.producers]]
 binding = "JOBS"
