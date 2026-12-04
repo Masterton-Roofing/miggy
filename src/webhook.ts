@@ -95,6 +95,15 @@ export async function handleGitHubWebhook(
     return json({ error: "Invalid commit SHA" }, 400);
   }
 
+  // a zero sha means the master branch was deleted
+  if (/^0{40}$/i.test(commitSha)) {
+    return json({
+      accepted: true,
+      ignored: true,
+      reason: "Branch deletion"
+    });
+  }
+
   const sender = payload.sender?.login ?? "unknown";
   const botCommit = isBotCommit(payload);
 
