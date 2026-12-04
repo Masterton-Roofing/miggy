@@ -1,4 +1,4 @@
-# Masterton Worker
+# Miggy
 
 
 ## Requirements
