@@ -1,4 +1,8 @@
-# Masterton Worker
+# MiggyBot
+
+A quick and easy way to perform code chores and generate checksheets.
+
+---
 
 For a complete Cloudflare deployment runbook, see [docs/CLOUDFLARE_DEPLOYMENT.md](docs/CLOUDFLARE_DEPLOYMENT.md).
 

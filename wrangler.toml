@@ -18,3 +18,8 @@ max_batch_size = 1
 max_batch_timeout = 5
 max_retries = 5
 dead_letter_queue = "masterton-worker-jobs-dlq"
+
+[[rules]]
+type = "CompiledWasm"
+globs = ["**/*.wasm"]
+fallthrough = false
